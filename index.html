@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flappy Cute — All Powerups</title>
+  <style>
+    :root{
+      --bg1:#8fd3ff; /* morning */
+      --bg2:#b3e6ff; /* noon */
+      --bg3:#ffd1a9; /* evening */
+      --bg4:#0b1b3a; /* night */
+      --ground:#78c851;
+      --pipe-green:#22a04b;
+      --accent:#ffd166;
+      --font: 'Segoe UI', Roboto, system-ui, Arial;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(var(--bg1),#a6e0ff);font-family:var(--font);display:flex;align-items:center;justify-content:center}
+    .wrap{width:100%;max-width:720px;height:90vh;position:relative;box-shadow:0 12px 30px rgba(0,0,0,0.25);border-radius:16px;overflow:hidden;background:linear-gradient(#87d1ff,#a0e3ff)}
+    canvas{display:block;width:100%;height:100%}
+
+    /* HUD */
+    .hud{position:absolute;left:12px;top:12px;display:flex;gap:8px;align-items:center}
+    .score{font-size:26px;font-weight:700;color:white;text-shadow:0 2px 6px rgba(0,0,0,0.35)}
+    .small{font-size:14px;color:white;opacity:0.95}
+    .btns{position:absolute;right:12px;top:12px;display:flex;gap:8px}
+    .btn{background:rgba(255,255,255,0.12);backdrop-filter:blur(6px);padding:8px 12px;border-radius:12px;color:white;border:1px solid rgba(255,255,255,0.12);cursor:pointer}
+    .centerMsg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;color:white}
+    .title{font-size:34px;font-weight:800;margin-bottom:6px;text-shadow:0 6px 16px rgba(0,0,0,0.35)}
+    .hint{opacity:0.95}
+
+    /* powerup icons */
+    .powerupBar{position:absolute;left:12px;bottom:12px;display:flex;gap:8px}
+    .picon{width:44px;height:44px;border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,0.15),rgba(255,255,255,0.06));display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,0.12);color:white;font-weight:700;box-shadow:0 6px 12px rgba(0,0,0,0.18)}
+    .timer{position:absolute;left:12px;bottom:70px;color:white;font-size:13px}
+
+    /* controls */
+    .controls{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:8px}
+    .tinyNote{font-size:12px;color:rgba(255,255,255,0.9)}
+
+    /* mobile tap area hint */
+    .tapHint{position:absolute;left:50%;bottom:18%;transform:translateX(-50%);color:white;font-weight:700;background:rgba(0,0,0,0.18);padding:6px 10px;border-radius:999px}
+
+    /* simple powerup badges */
+    .badge{display:inline-block;padding:6px 8px;border-radius:10px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.08);font-size:13px;color:white}
+
+    /* small responsive tweaks */
+    @media (max-width:480px){.title{font-size:22px}.score{font-size:22px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game"></canvas>
+    <div class="hud"><div class="score" id="score">0</div><div class="small" id="mult">×1</div></div>
+    <div class="btns"><button class="btn" id="muteBtn">🔊</button><button class="btn" id="restartBtn">↻</button></div>
+    <div class="centerMsg" id="centerMsg">
+      <div class="title">Flappy Cute — All Powerups</div>
+      <div class="hint">Click / Tap to flap • Collect power-ups • Cute art + smooth transitions</div>
+      <div style="height:12px"></div>
+      <button class="btn" id="startBtn">Start Game</button>
+    </div>
+    <div class="powerupBar" id="powerups"></div>
+    <div class="timer" id="timers"></div>
+    <div class="controls"><div class="tinyNote">Powerups: Shield ● Tiny ● Slow ● Double ● Ghost ● Magnet ● +10</div></div>
+    <div class="tapHint">Tap / Space / Click = Flap</div>
+  </div>
+
+<script>
+// ===== Game constants & state =====
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W=1080, H=720; // internal resolution
+canvas.width=W; canvas.height=H;
+canvas.style.width='100%'; canvas.style.height='100%';
+
+// Game variables
+let running=false, started=false, muted=false;
+let score=0, scoreMult=1;
+let gravity=0.55, birdY=H/2, birdX=220, birdV=0, flapPower=-10; 
+let pipes=[], pipeGap=200, pipeW=140, pipeInterval=1600, lastPipe=0;
+let groundH=140;
+let frame=0, speedScale=1;
+let powerupsOnScreen=[]; // active pickups
+let activeEffects={}; // {name: {expires: ts, ...}}
+let timersEl=document.getElementById('timers');
+let powerupsEl=document.getElementById('powerups');
+let scoreEl=document.getElementById('score');
+let multEl=document.getElementById('mult');
+let centerMsg=document.getElementById('centerMsg');
+
+// Time-of-day gradient control
+let skyPhase=0; // 0..1 where 0 morning -> 0.25 noon -> 0.5 evening -> 0.85 night
+
+// Audio using WebAudio oscillator / buffers (simple cute sounds)
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const audioCtx = new AudioCtx();
+function beep(freq, dur=0.08, gain=0.12, type='sine'){
+  if(muted) return; const o=audioCtx.createOscillator(); const g=audioCtx.createGain(); o.type=type; o.frequency.setValueAtTime(freq,audioCtx.currentTime); g.gain.setValueAtTime(gain,audioCtx.currentTime); o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+dur);
+}
+function playScore(){beep(880,0.06,0.08,'triangle');}
+function playFlap(){beep(540,0.06,0.12,'sine');}
+function playHit(){beep(120,0.18,0.26,'sawtooth');}
+function playPower(){beep(1100,0.12,0.16,'square');}
+
+// ==== Helpers ====
+function rand(a,b){return Math.random()*(b-a)+a}
+function now(){return performance.now()}
+
+// ==== Powerup definitions ====
+const POWERUP_TYPES = [
+  {id:'shield', label:'SHIELD', color:'#6ad1ff', duration:6000, icon:'🛡️', apply:()=>{activeEffects.shield={expires:now()+6000};}},
+  {id:'tiny', label:'TINY', color:'#ffa7d1', duration:7000, icon:'🐥', apply:()=>{activeEffects.tiny={expires:now()+7000};}},
+  {id:'slow', label:'SLOW', color:'#9bd1a9', duration:7000, icon:'🐌', apply:()=>{activeEffects.slow={expires:now()+7000}; speedScale=0.55;}},
+  {id:'double', label:'DOUBLE', color:'#ffd166', duration:10000, icon:'⭐', apply:()=>{activeEffects.double={expires:now()+10000}; scoreMult=2;}},
+  {id:'ghost', label:'GHOST', color:'#c9b3ff', duration:7000, icon:'👻', apply:()=>{activeEffects.ghost={expires:now()+7000};}},
+  {id:'magnet', label:'MAGNET', color:'#ffb86b', duration:9000, icon:'🧲', apply:()=>{activeEffects.magnet={expires:now()+9000};}},
+  {id:'plus10', label:'+10', color:'#8ce6a2', duration:0, icon:'+10', apply:()=>{score += 10 * scoreMult; updateScore(); playScore();}}
+];
+
+// Spawn powerup randomly
+function spawnPowerup(x,y){
+  let t = POWERUP_TYPES[Math.floor(Math.random()*POWERUP_TYPES.length)];
+  powerupsOnScreen.push({type:t.id,x,y,vy:0,w:56,h:56,spawnedAt:now()});
+}
+
+// ==== Game objects: pipes & coins ====
+function makePipe(){
+  const gap = pipeGap * (0.9 + Math.random()*0.3);
+  const topH = rand(120,H-groundH-gap-120);
+  const x = W + 80;
+  pipes.push({x,topH,gap,w:pipeW,scored:false});
+}
+
+// ==== Input ====
+function flap(){
+  if(!started){startGame(); return}
+  birdV = flapPower * (activeEffects.tiny ? 0.88 : 1);
+  playFlap();
+}
+window.addEventListener('keydown',e=>{ if(e.code==='Space') { e.preventDefault(); flap(); } if(e.code==='KeyM'){ toggleMute(); } });
+canvas.addEventListener('pointerdown', ()=> flap());
+
+// UI buttons
+document.getElementById('startBtn').addEventListener('click', ()=> startGame());
+document.getElementById('restartBtn').addEventListener('click', ()=> resetGame());
+document.getElementById('muteBtn').addEventListener('click', ()=> toggleMute());
+function toggleMute(){ muted = !muted; document.getElementById('muteBtn').textContent = muted? '🔇' : '🔊'; }
+
+// ==== Start / Reset ====
+function resetGame(){ running=false; started=false; centerMsg.style.display='block'; centerMsg.querySelector('.title').textContent='Flappy Cute — All Powerups'; score=0; updateScore(); pipes=[]; powerupsOnScreen=[]; activeEffects={}; scoreMult=1; multEl.textContent='×1'; speedScale=1; birdY=H/2; birdV=0; }
+function startGame(){ started=true; running=true; centerMsg.style.display='none'; lastPipe=now(); pipes=[]; powerupsOnScreen=[]; activeEffects={}; score=0; updateScore(); scoreMult=1; multEl.textContent='×1'; birdY=H/2; birdV=0; frame=0; }
+resetGame();
+
+// ==== Update & Draw Loop ====
+function update(dt){
+  if(!running) return;
+  frame += dt * 0.06;
+  // sky phase slowly advances
+  skyPhase = (skyPhase + dt*0.00002 * (activeEffects.slow ? 0.5 : 1)) % 1;
+  // spawn pipes
+  if(now() - lastPipe > pipeInterval * (activeEffects.slow ? 1.9 : 1)) { makePipe(); if(Math.random()<0.45) spawnPowerup(W+80, rand(120, H-groundH-120)); lastPipe = now(); }
+  // bird physics
+  birdV += gravity * (activeEffects.slow ? 0.55 : 1) * dt*0.06;
+  birdY += birdV * dt*0.06;
+
+  // move pipes
+  const pipeSpeed = 2.6 * (activeEffects.slow ? 0.55 : 1) * (1 + (frame*0.0003));
+  for(let p of pipes){ p.x -= pipeSpeed * dt*0.06; }
+  pipes = pipes.filter(p => p.x > -p.w-40);
+
+  // powerups move & collision
+  for(let pu of powerupsOnScreen){ pu.x -= pipeSpeed * dt*0.06; if(activeEffects.magnet){ // magnet attraction
+      const dx = (birdX + 30) - pu.x; const dy = (birdY) - pu.y; const d = Math.hypot(dx,dy); if(d<260){ pu.x += dx*0.02; pu.y += dy*0.02; }
+    }
+  }
+  powerupsOnScreen = powerupsOnScreen.filter(p=>p.x > -80);
+
+  // collisions & scoring
+  for(let p of pipes){
+    if(!p.scored && p.x + p.w < birdX){ score += 1 * scoreMult; p.scored = true; updateScore(); playScore(); }
+    // collision detection unless ghost
+    if(!activeEffects.ghost && !activeEffects.shield){
+      const bx = birdX; const by = birdY; const br = (activeEffects.tiny?20:36);
+      // top pipe rect
+      if(bx+br > p.x && bx-br < p.x + p.w){
+        if(by-br < p.topH || by+br > p.topH + p.gap){ // hit
+          hit(); return;
+        }
+      }
+    }
+  }
+
+  // ground collision
+  if(birdY + (activeEffects.tiny?20:36) > H - groundH){ if(activeEffects.shield){ activeEffects.shield.expires = now()+1; birdY = H-groundH - (activeEffects.tiny?20:36) - 1; birdV=0; } else { hit(); return } }
+  if(birdY < 10){ birdY = 10; birdV = 0; }
+
+  // powerup pickups
+  for(let i=powerupsOnScreen.length-1;i>=0;i--){ const pu = powerupsOnScreen[i]; const dx = pu.x - birdX; const dy = pu.y - birdY; const d = Math.hypot(dx,dy); if(d < 56){ collectPowerup(pu.type); powerupsOnScreen.splice(i,1); playPower(); }}
+
+  // expire effects
+  for(const k of Object.keys(activeEffects)){ if(activeEffects[k] && activeEffects[k].expires && now() > activeEffects[k].expires){ // expire
+      if(k==='slow'){ speedScale=1; }
+      if(k==='double'){ scoreMult=1; multEl.textContent='×1'; }
+      delete activeEffects[k];
+    }
+  }
+}
+
+function hit(){ running=false; playHit(); centerMsg.style.display='block'; centerMsg.querySelector('.title').textContent='Game Over'; centerMsg.querySelector('.hint').textContent=`Score: ${score}`; }
+
+function collectPowerup(id){ const def = POWERUP_TYPES.find(p=>p.id===id); if(!def) return; def.apply(); // immediate apply
+  // update UI for timed ones
+  if(def.duration > 0){ playPower(); }
+}
+
+function updateScore(){ scoreEl.textContent = Math.floor(score); multEl.textContent = '×' + scoreMult; }
+
+// ==== Draw ====
+function draw(){
+  // sky gradient phases
+  const g = ctx.createLinearGradient(0,0,0,H);
+  // determine colour stops by skyPhase mapping
+  // morning->noon->evening->night
+  const p = skyPhase;
+  let topColor='#8fd3ff', botColor='#a6e0ff';
+  if(p < 0.25){ // morning
+    topColor='#8fd3ff'; botColor='#a6e0ff';
+  } else if(p < 0.5){ topColor='#b3e6ff'; botColor='#dff4ff'; }
+  else if(p < 0.75){ topColor='#ffd1a9'; botColor='#ffe6c8'; }
+  else { topColor='#0b1b3a'; botColor='#071228'; }
+  g.addColorStop(0, topColor); g.addColorStop(1, botColor);
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  // subtle stars when night
+  if(p > 0.8){ ctx.fillStyle='rgba(255,255,255,0.9)'; for(let i=0;i<30;i++){ const sx = (i*37 + (frame*0.2))%W; const sy = 40 + ((i*73)%200); ctx.fillRect(sx,sy,1.6,1.6); }}
+
+  // clouds (cute shapes)
+  drawCloud(W*0.2 + Math.sin(frame*0.02)*30, 90, 1.0);
+  drawCloud(W*0.65 + Math.cos(frame*0.018)*45, 140, 0.9);
+
+  // pipes
+  for(const p of pipes){ drawPipe(p.x,0,p.topH,p.w); drawPipe(p.x,p.topH + p.gap, H-groundH - (p.topH + p.gap), p.w); }
+
+  // ground
+  ctx.fillStyle='linear-gradient' ;
+  // layered ground
+  ctx.fillStyle = '#65b64a'; ctx.fillRect(0,H-groundH,W,groundH);
+  // glossy band
+  ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fillRect(0,H-groundH, W, 18);
+
+  // powerups on screen
+  for(const pu of powerupsOnScreen){ drawPowerup(pu); }
+
+  // bird draw
+  drawBird(birdX, birdY, (activeEffects.tiny?0.55:1), activeEffects.ghost, !!activeEffects.shield);
+
+  // HUD elements drawn by DOM; draw small floating effects
+  // effect indicators
+  ctx.fillStyle='rgba(255,255,255,0.04)'; ctx.fillRect(12,H-groundH-70,220,56);
+}
+
+function drawCloud(x,y,scale=1){ ctx.save(); ctx.globalAlpha = 0.95; ctx.fillStyle='rgba(255,255,255,0.92)'; ctx.beginPath(); ctx.ellipse(x,y,80*scale,40*scale,0,0,Math.PI*2); ctx.ellipse(x+60*scale,y+6,56*scale,36*scale,0,0,Math.PI*2); ctx.ellipse(x-60*scale,y+6,56*scale,36*scale,0,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+
+function drawPipe(x,y,h,w){ // glossy cartoon pipe
+  ctx.save(); ctx.translate(x,y);
+  // main
+  const grad = ctx.createLinearGradient(0,0,w,h||200);
+  grad.addColorStop(0,'#38b061'); grad.addColorStop(1,'#1f8a3b');
+  ctx.fillStyle = grad; ctx.fillRect(0,0,w,h);
+  // rim
+  ctx.fillStyle='rgba(255,255,255,0.14)'; ctx.fillRect(-6,-12,w+12,12);
+  // shine
+  ctx.fillStyle='rgba(255,255,255,0.09)'; ctx.fillRect(8,8, w*0.6, Math.max(6,h*0.06));
+  ctx.restore(); }
+
+function drawPowerup(pu){ ctx.save(); ctx.translate(pu.x, pu.y); ctx.beginPath(); ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.roundRect = function(x,y,w,h,r){ ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); };
+  ctx.fillStyle = '#fff';
+  const t = POWERUP_TYPES.find(p=>p.id===pu.type);
+  // draw circle bg
+  ctx.fillStyle = t? t.color : '#fff';
+  ctx.beginPath(); ctx.arc(0,0,26,0,Math.PI*2); ctx.fill();
+  // icon
+  ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.font='20px serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(t? t.icon : '?', 0, 0);
+  ctx.restore(); }
+
+function drawBird(x,y, scale=1, ghost=false, shield=false){ ctx.save(); ctx.translate(x,y); ctx.scale(scale,scale);
+  // body
+  ctx.beginPath(); ctx.fillStyle = ghost ? 'rgba(255,255,255,0.35)' : '#ffdd76'; ctx.ellipse(0,0,36,28,0,0,Math.PI*2); ctx.fill();
+  // belly
+  ctx.beginPath(); ctx.fillStyle = '#fff'; ctx.ellipse(-2,6,16,10,0,0,Math.PI*2); ctx.fill();
+  // wing
+  ctx.beginPath(); ctx.fillStyle = '#ffb86b'; ctx.moveTo(-6,0); ctx.quadraticCurveTo(-32,-8,-24,10); ctx.quadraticCurveTo(-14,6,-6,0); ctx.fill();
+  // eye
+  ctx.beginPath(); ctx.fillStyle = '#222'; ctx.ellipse(8,-4,6,6,0,0,Math.PI*2); ctx.fill(); ctx.beginPath(); ctx.fillStyle='#fff'; ctx.ellipse(10,-6,2,2,0,0,Math.PI*2); ctx.fill();
+  // beak
+  ctx.beginPath(); ctx.fillStyle='#ff8b3d'; ctx.moveTo(20,2); ctx.lineTo(32,6); ctx.lineTo(20,12); ctx.closePath(); ctx.fill();
+  // shield ring
+  if(shield){ ctx.beginPath(); ctx.strokeStyle='rgba(90,200,255,0.9)'; ctx.lineWidth=5; ctx.arc(0,0,46,0,Math.PI*2); ctx.stroke(); }
+  ctx.restore(); }
+
+// ==== Helper to draw rounded rect on ctx path if missing ====
+if(!CanvasRenderingContext2D.prototype.roundRect){ CanvasRenderingContext2D.prototype.roundRect = function(x,y,w,h,r){ if(typeof r==='undefined') r=8; this.beginPath(); this.moveTo(x+r,y); this.arcTo(x+w,y,x+w,y+h,r); this.arcTo(x+w,y+h,x,y+h,r); this.arcTo(x,y+h,x,y,r); this.arcTo(x,y,x+w,y,r); this.closePath(); }}
+
+// ==== Main Loop ====
+let last = now(); function loop(){ const t = now(); const dt = Math.min(34, t - last); last = t; update(dt); draw(); renderDOM(); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+
+// update DOM powerup icons & timers
+function renderDOM(){ // timers
+  // show active effects
+  powerupsEl.innerHTML='';
+  for(const k of Object.keys(activeEffects)){
+    const e = activeEffects[k]; if(!e.expires) continue; const rem = Math.max(0, Math.floor((e.expires - now())/1000));
+    const span = document.createElement('div'); span.className='picon'; span.textContent = k.toUpperCase().slice(0,3) + ' ' + rem + 's'; powerupsEl.appendChild(span);
+  }
+  // timers textual
+  let lines = [];
+  for(const k of Object.keys(activeEffects)){
+    const e = activeEffects[k]; if(!e.expires) continue; const rem = Math.max(0, Math.floor((e.expires - now())/1000)); lines.push(k+': '+rem+'s'); }
+  timersEl.textContent = lines.join('  •  ');
+}
+
+// spawn some decorative falling powerups occasionally
+setInterval(()=>{ if(started && Math.random()<0.38) spawnPowerup(W+60, rand(140,H-groundH-120)); }, 1400);
+
+// expose a manual function to collect a named powerup (for debugging)
+window.collectPowerupById = function(id){ collectPowerup(id); };
+
+// Small tutorial: show initial set of clickable powerups in UI
+(function showStartingBadges(){ const bar = document.getElementById('powerups'); for(const p of POWERUP_TYPES){ const el = document.createElement('div'); el.className='picon'; el.style.width='40px'; el.style.height='40px'; el.style.fontSize='14px'; el.style.padding='6px'; el.textContent = p.icon; el.title = p.label + (p.duration? (' — ' + (p.duration/1000) + 's') : ''); bar.appendChild(el); }
+})();
+
+// make canvas retina-friendly
+function resize(){ const rect = canvas.getBoundingClientRect(); canvas.width = Math.floor(rect.width * devicePixelRatio); canvas.height = Math.floor(rect.height * devicePixelRatio); W = canvas.width; H = canvas.height; ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0); }
+window.addEventListener('resize', ()=>{ resize(); }); resize();
+
+</script>
+</body>
+</html>
